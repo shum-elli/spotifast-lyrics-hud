@@ -28,7 +28,9 @@ The overlay provides previous, play/pause, and next controls with transparent ba
 
 Use **Ctrl+Alt+L** or the tray menu to toggle locking. Settings show a warning if another application has reserved the shortcut.
 
-The app stays in the system tray. Double-click the icon to show the overlay; right-click for visibility, locking, playback, settings, licenses, and exit. The overlay's × button hides it to the tray. Launching the EXE again also brings it back.
+The app stays in the system tray. Hover over the icon to check the version. Double-click to show the overlay or right-click for visibility, locking, playback, settings, licenses, and exit. The overlay's × button hides it to the tray. Launching the EXE again also brings it back.
+
+When you finish moving or resizing the overlay, it stays clear of the current screen’s taskbar and remembers its position. Choose **重置位置** (Reset position) from the tray menu to move it to the bottom centre of your primary screen. This keeps your lock and appearance settings.
 
 ## Lyrics
 

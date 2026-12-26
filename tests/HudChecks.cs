@@ -9,8 +9,53 @@ using System.Windows;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Threading;
+using PixelRect = System.Drawing.Rectangle;
+using Screen = System.Windows.Forms.Screen;
+using System.Runtime.InteropServices;
 static class HudChecks
 {
+    [DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    static extern int GetWindowStyle(IntPtr window, int index);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+
+    static void FlushLayout()
+    {
+        Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
+    }
+
+    static PixelRect Bounds(Window window)
+    {
+        var origin = window.PointToScreen(new Point());
+        var end = window.PointToScreen(new Point(window.ActualWidth, window.ActualHeight));
+        return PixelRect.FromLTRB((int)Math.Round(origin.X), (int)Math.Round(origin.Y),
+            (int)Math.Round(end.X), (int)Math.Round(end.Y));
+    }
+
+    static void CheckWorkAreas()
+    {
+        var secondary = new PixelRect(-1920, -120, 1920, 1040);
+        Require(Hud.FitToWorkArea(new PixelRect(-2330, -160, 640, 192), secondary)
+            == new PixelRect(-1920, -120, 640, 192));
+        Require(Hud.FitToWorkArea(new PixelRect(-150, 840, 640, 192), secondary)
+            == new PixelRect(-640, 728, 640, 192));
+        var primary = new PixelRect(48, 24, 2512, 1368);
+        Require(Hud.FitToWorkArea(new PixelRect(1921, 1290, 700, 192), primary)
+            == new PixelRect(1860, 1200, 700, 192));
+        Require(Hud.FitToWorkArea(new PixelRect(-2000, -300, 3300, 1800), primary) == primary);
+        foreach (var work in new[] { primary, secondary, new PixelRect(0, 0, 980, 720) })
+        foreach (int width in new[] { 700, 875, 1050 })
+        {
+            var placed = Hud.FitToWorkArea(new PixelRect(-1920, 1200, width, 192), work);
+            Require(work.Contains(placed) && Hud.FitToWorkArea(placed, work) == placed);
+        }
+        Console.WriteLine("Work-area limits cover all edges, negative monitor coordinates, oversized and displaced windows.");
+    }
+
     static void Require(bool condition, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
     {
         if (!condition) throw new Exception("HUD check failed at line " + line);
@@ -34,6 +79,7 @@ static class HudChecks
 
     static void RunChecks()
     {
+        CheckWorkAreas();
         CheckPlaylistBeforeHistory();
         Require(Hud.LicenseText("HUD.LICENSE").Contains("Copyright (c) 2026 shum-elli"));
         Require(Hud.LicenseText("OpenCC.LICENSE").Contains("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"));
@@ -234,22 +280,48 @@ static class HudChecks
         Require((bool)hotkey[4] && !prefs.Locked);
         style = (int)getStyle.Invoke(null, new object[] { handle, -20 });
         Require((style & inputFlags) == 0);
-        hud.Left = -10000;
-        hud.Top = -10000;
+        // Keep the native window test invisible and non-activating on a developer's desktop.
+        hud.Opacity = 0;
+        // Native placement tests must not start a lookup against a developer's music library.
+        typeof(Hud).GetField("reading", access).SetValue(hud, true);
+        prefs.WindowLeft = -10000;
+        prefs.WindowBottom = -10000;
         setLocked.Invoke(hud, new object[] { true });
         ((DispatcherTimer)typeof(Hud).GetField("save", access).GetValue(hud)).Stop();
         hud.Show();
         hud.UpdateLayout();
-        Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
+        FlushLayout();
+        Require(Screen.FromHandle(handle).WorkingArea.Contains(Bounds(hud)));
         var surfaceField = typeof(Hud).GetField("unlockSurface", access);
         var surface = (Window)surfaceField.GetValue(hud);
         Require(surface != null && surface.IsVisible && !surface.ShowInTaskbar);
+        Require(surface.Owner == hud && lockControl.Opacity > 0 && Equals(lockControl.Content, "🔒"));
+        Require(Equals(((Button)surface.Content).Content, "") && ((Button)surface.Content).Effect == null);
         var unlockHandle = new System.Windows.Interop.WindowInteropHelper(surface).Handle;
         int unlockStyle = (int)getStyle.Invoke(null, new object[] { unlockHandle, -20 });
         Require((unlockStyle & 0x08000000) != 0 && (unlockStyle & 0x20) == 0);
+        Require((unlockStyle & 8) != 0 && (GetWindowStyle(handle, -20) & 8) != 0);
         var expectedPoint = lockControl.PointToScreen(new Point());
         var actualPoint = surface.PointToScreen(new Point());
         Require(Math.Abs(expectedPoint.X - actualPoint.X) <= 1 && Math.Abs(expectedPoint.Y - actualPoint.Y) <= 1);
+        Require(SetWindowPos(handle, new IntPtr(-2), 0, 0, 0, 0, 0x13));
+        Require((GetWindowStyle(handle, -20) & 8) == 0);
+        var poll = typeof(Hud).GetMethod("PollSafely", access);
+        ((System.Threading.Tasks.Task)poll.Invoke(hud, null)).GetAwaiter().GetResult();
+        FlushLayout();
+        Require((GetWindowStyle(handle, -20) & (8 | inputFlags)) == (8 | inputFlags));
+        Require((GetWindowStyle(unlockHandle, -20) & (8 | inputFlags)) == (8 | 0x08000000));
+        Require(Bounds(hud).Contains(Bounds(surface)) && !hud.IsActive && !surface.IsActive);
+        if (Environment.GetEnvironmentVariable("HUD_INTERACTIVE_CHECK") == "1")
+        {
+            // Only a live interactive desktop can answer native point queries reliably.
+            var hit = Bounds(surface);
+            var center = new System.Drawing.Point(hit.Left + hit.Width / 2, hit.Top + hit.Height / 2);
+            Require(WindowFromPoint(center) == unlockHandle);
+            center.X -= hit.Width;
+            Require(WindowFromPoint(center) != unlockHandle && WindowFromPoint(center) != handle);
+            Console.WriteLine("Native hit test reaches the lock, and the adjacent lyrics area passes through.");
+        }
         var unlockMessage = typeof(Hud).GetMethod("UnlockWindowMessage", access);
         var buttonActivate = new object[] { unlockHandle, 0x0021, IntPtr.Zero, IntPtr.Zero, false };
         Require((IntPtr)unlockMessage.Invoke(hud, buttonActivate) == new IntPtr(3) && (bool)buttonActivate[4]);
@@ -260,17 +332,84 @@ static class HudChecks
         Require(!Hud.CanDragHeader((DependencyObject)play.Content));
         style = (int)getStyle.Invoke(null, new object[] { handle, -20 });
         Require((style & inputFlags) == 0);
+        FlushLayout();
+        CheckPlacement(hud, prefs, handle);
         setLocked.Invoke(hud, new object[] { true });
         ((DispatcherTimer)typeof(Hud).GetField("save", access).GetValue(hud)).Stop();
         hud.Hide();
+        FlushLayout();
         Require(!surface.IsVisible);
-        hud.Show();
-        hud.UpdateLayout();
-        Require(surface.IsVisible);
+        Require(!hud.IsVisible);
+        hud.ShowFromTray();
+        FlushLayout();
+        Require(surface.IsVisible && !hud.IsActive && !surface.IsActive);
+        Require(Screen.FromHandle(handle).WorkingArea.Contains(Bounds(hud)));
+        var saved = serializer.Deserialize<Preferences>(serializer.Serialize(prefs));
+        Require(saved.WindowBottom == Bounds(hud).Bottom && saved.WindowLeft == Bounds(hud).Left);
+        for (int i = 0; i < 8; i++)
+        {
+            setLocked.Invoke(hud, new object[] { false });
+            FlushLayout();
+            Require(!surface.IsVisible && Bounds(hud).Bottom == saved.WindowBottom);
+            setLocked.Invoke(hud, new object[] { true });
+            ((DispatcherTimer)typeof(Hud).GetField("save", access).GetValue(hud)).Stop();
+            FlushLayout();
+            Require(surface.IsVisible && Bounds(hud).Contains(Bounds(surface)));
+            Require(Bounds(hud).Bottom == saved.WindowBottom && !hud.IsActive);
+        }
+        typeof(Hud).GetMethod("ResetPosition", access).Invoke(hud, null);
+        ((DispatcherTimer)typeof(Hud).GetField("save", access).GetValue(hud)).Stop();
+        FlushLayout();
+        var primary = Screen.PrimaryScreen.WorkingArea;
+        Require(!prefs.WindowLeft.HasValue && !prefs.WindowBottom.HasValue && prefs.Locked);
+        Require(Math.Abs(Bounds(hud).Left + Bounds(hud).Width / 2 - primary.Left - primary.Width / 2) <= 1);
+        Require(primary.Contains(Bounds(hud)) && Bounds(hud).Contains(Bounds(surface)));
         hud.Close();
         Require(surfaceField.GetValue(hud) == null);
+        var restored = new Hud(saved) { Opacity = 0 };
+        typeof(Hud).GetField("reading", access).SetValue(restored, true);
+        restored.Show();
+        FlushLayout();
+        Require(saved.WindowLeft == Bounds(restored).Left && saved.WindowBottom == Bounds(restored).Bottom);
+        Require(Bounds(restored).Contains(Bounds((Window)surfaceField.GetValue(restored))));
+        restored.Close();
         Console.WriteLine("Native click-through and no-activation flags toggle correctly. Hotkey messages unlock without activation.");
-        Console.WriteLine("The separate unlock button is clickable, aligned, non-activating, and follows owner visibility.");
+        Console.WriteLine("Only the HUD draws the lock. Its input surface follows visibility, restore and reset without activation.");
+    }
+
+    static void CheckPlacement(Hud hud, Preferences prefs, IntPtr handle)
+    {
+        const BindingFlags access = BindingFlags.Instance | BindingFlags.NonPublic;
+        var save = (DispatcherTimer)typeof(Hud).GetField("save", access).GetValue(hud);
+        var place = typeof(Hud).GetMethod("PlaceWindow", access);
+        var queue = typeof(Hud).GetMethod("QueuePlacement", access);
+        var toggle = typeof(Hud).GetMethod("ToggleSettings", access);
+        var work = Screen.PrimaryScreen.WorkingArea;
+        var initial = Bounds(hud);
+        // End a drag with the lower edge across the taskbar, then simulate Z-order loss.
+        Require(SetWindowPos(handle, IntPtr.Zero, work.Left + 10, work.Bottom - initial.Height + 30, 0, 0, 0x15));
+        Require(Bounds(hud).Bottom > work.Bottom);
+        place.Invoke(hud, new object[] { false, true });
+        save.Stop();
+        FlushLayout();
+        var corrected = Bounds(hud);
+        Require(corrected.Bottom == work.Bottom && work.Contains(corrected));
+        Require(prefs.WindowBottom == corrected.Bottom && prefs.WindowLeft == corrected.Left);
+        Require(SetWindowPos(handle, new IntPtr(-2), 0, 0, 0, 0, 0x13));
+        Require((GetWindowStyle(handle, -20) & 8) == 0);
+        queue.Invoke(hud, new object[] { false });
+        FlushLayout();
+        Require((GetWindowStyle(handle, -20) & 8) != 0 && !hud.IsActive && Bounds(hud) == corrected);
+        for (int i = 0; i < 3; i++)
+        {
+            toggle.Invoke(hud, null);
+            FlushLayout();
+            Require(work.Contains(Bounds(hud)));
+            toggle.Invoke(hud, null);
+            FlushLayout();
+            Require(Bounds(hud) == corrected);
+        }
+        Console.WriteLine("Native drag correction, topmost recovery without focus, and repeated settings toggles passed.");
     }
 
     static void CheckPlaylistBeforeHistory()

@@ -3,9 +3,6 @@ param()
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'build.ps1') -Test
 $version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
-if ($version -notmatch '^\d+\.\d+\.\d+$') {
-    throw 'VERSION must contain a numeric major.minor.patch version.'
-}
 $output = Join-Path $PSScriptRoot 'bin'
 $stage = Join-Path $output ('package-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $stage
@@ -34,8 +31,8 @@ Requires Windows 10/11, Microsoft .NET Framework 4.8 or 4.8.1, and Spotifast run
 settings.json 保存在 EXE 旁，升级时请保留。许可文本已内置，可在托盘菜单“开源许可”中查看和复制。
 Keep settings.json beside the EXE when upgrading. Embedded license texts can be read and copied via the tray menu: 开源许可 (Open-source licenses).
 
-优先使用 Spotifast 本地歌词，包括纯文本；播放期间持续检查缓存，替换先前联网获取的歌词。新版缓存的有效“未找到”记录优先于旧版。增加定时刷新异常保护、缓存数据校验及有大小限制的 hud-errors.log；长时间稳定性仍需实际运行验证。
-Prefer Spotifast local lyrics, including plain text, and keep checking for cache changes after online results. Respect fresh v2 negative results over legacy files. Add guarded refresh/render callbacks, malformed-cache handling, and bounded error logs. Long-running stability still needs real-world verification.
+锁图标和歌词现在一起显示和隐藏。拖动或缩放结束后，浮窗会避开任务栏并记住位置。恢复置顶时不会抢走焦点。右键托盘图标选择“重置位置”可将浮窗移回主屏下方。悬停在托盘图标上可查看版本号。
+The lock icon now stays with the lyrics. Moving or resizing the overlay keeps it clear of the taskbar and saves its position. The overlay recovers its topmost state without taking focus. Choose 重置位置 (Reset position) in the tray menu to return it to the bottom centre of the primary screen. Hover over the tray icon to see the version.
 "@
 [IO.File]::WriteAllText((Join-Path $output 'RELEASE_NOTES.txt'), $notes)
 Write-Output ('Packaged ' + $standalone)

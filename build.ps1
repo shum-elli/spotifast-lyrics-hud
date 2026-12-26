@@ -32,7 +32,13 @@ $icon = Join-Path $projectRoot 'assets\hud.ico'
 $resources += '/resource:' + $icon + ',HUD.Icon'
 $resources += '/resource:' + (Join-Path $projectRoot 'assets\settings.xaml') + ',HUD.SettingsTheme'
 $program = Join-Path $output 'Spotifast Lyrics HUD.exe'
-& $compiler /nologo /optimize+ /target:winexe /platform:anycpu ('/win32icon:' + $icon) ('/out:' + $program) @references @resources $source
+$version = (Get-Content -LiteralPath (Join-Path $projectRoot 'VERSION') -Raw).Trim()
+if ($version -notmatch '^\d+\.\d+\.\d+$') {
+    throw 'VERSION must contain a numeric major.minor.patch version.'
+}
+$versionSource = Join-Path $output 'Version.cs'
+[IO.File]::WriteAllText($versionSource, ('[assembly: System.Reflection.AssemblyVersion("' + $version + '.0")]'))
+& $compiler /nologo /optimize+ /target:winexe /platform:anycpu ('/win32icon:' + $icon) ('/out:' + $program) @references @resources $source $versionSource
 if ($LASTEXITCODE -ne 0) {
     throw 'C# compilation failed.'
 }
@@ -43,7 +49,7 @@ if ($Test) {
         throw 'This historical snapshot does not include the current regression checks.'
     }
     $checks = Join-Path $output 'HudChecks.exe'
-    & $compiler /nologo /target:exe /main:HudChecks ('/out:' + $checks) @references @resources $source $checkSource
+    & $compiler /nologo /target:exe /main:HudChecks ('/out:' + $checks) @references @resources $source $versionSource $checkSource
     if ($LASTEXITCODE -ne 0) {
         throw 'Regression-check compilation failed.'
     }

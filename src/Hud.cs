@@ -21,6 +21,8 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using PixelRect = System.Drawing.Rectangle;
+using Screen = System.Windows.Forms.Screen;
 
 sealed class Track
 {
@@ -663,6 +665,8 @@ sealed class Preferences
     public int CornerRadius { get; set; }
     public int WindowWidth { get; set; }
     public int WindowHeight { get; set; }
+    public int? WindowLeft { get; set; }
+    public int? WindowBottom { get; set; }
     public int TitleFontSize { get; set; }
     public bool SimplifiedLyrics { get; set; }
     public bool Locked { get; set; }
@@ -789,10 +793,21 @@ sealed class Hud : Window
     IntPtr unlockHandle;
     Rect unlockBounds = Rect.Empty;
     bool updatingUnlockSurface;
+    bool positioning, placementPending, restorePending;
+    double preferredHeight;
     const int LockHotkeyId = 0x4844;
     const int ExtendedStyleIndex = -20;
+    const int TopmostStyle = 0x08;
     const int MouseTransparentStyle = 0x20;
     const int NoActivateStyle = 0x08000000;
+    const uint NoSize = 0x0001, NoMove = 0x0002, NoZOrder = 0x0004, NoActivate = 0x0010;
+    static readonly IntPtr HwndTopmost = new IntPtr(-1);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WindowRect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    static extern bool GetWindowRect(IntPtr window, out WindowRect bounds);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
     static extern int GetWindowStyle(IntPtr window, int index);
@@ -818,7 +833,7 @@ sealed class Hud : Window
     {
         preferences = startupPreferences ?? Preferences.Load();
         Title = "Spotifast 歌词浮窗";
-        Width = ClampWidth(preferences.WindowWidth);
+        Width = Math.Max(330, Math.Min(1600, preferences.WindowWidth));
         Height = 160;
         Left = SystemParameters.WorkArea.Left + (SystemParameters.WorkArea.Width - Width) / 2;
         Top = SystemParameters.WorkArea.Bottom - Height - 26;
@@ -860,7 +875,10 @@ sealed class Hud : Window
             if (!preferences.Locked && args.ButtonState == MouseButtonState.Pressed
                 && CanDragHeader(args.OriginalSource as DependencyObject))
             {
-                DragMove();
+                positioning = true;
+                try { DragMove(); }
+                finally { positioning = false; }
+                PlaceWindow(false, true);
                 args.Handled = true;
             }
         };
@@ -1021,7 +1039,7 @@ sealed class Hud : Window
         Loaded += async (sender, args) =>
         {
             SetupTray();
-            SynchronizeUnlockSurface();
+            PlaceWindow(true, false);
             RenderLyrics();
             poll.Start();
             render.Start();
@@ -1047,14 +1065,26 @@ sealed class Hud : Window
         };
         IsVisibleChanged += (sender, args) =>
         {
-            if (IsVisible && IsLoaded) render.Start();
+            if (IsVisible && IsLoaded)
+            {
+                render.Start();
+                QueuePlacement(true);
+            }
             else render.Stop();
             if (trayShow != null) trayShow.Text = IsVisible ? "隐藏歌词" : "显示歌词";
             SynchronizeUnlockSurface();
         };
         LocationChanged += (sender, args) => SynchronizeUnlockSurface();
-        StateChanged += (sender, args) => SynchronizeUnlockSurface();
-        lockButton.LayoutUpdated += (sender, args) => SynchronizeUnlockSurface();
+        StateChanged += (sender, args) =>
+        {
+            SynchronizeUnlockSurface();
+            QueuePlacement(true);
+        };
+        Deactivated += (sender, args) => QueuePlacement(false);
+        lockButton.LayoutUpdated += (sender, args) =>
+        {
+            if (preferences.Locked) SynchronizeUnlockSurface();
+        };
     }
 
     public static bool CanDragHeader(DependencyObject target)
@@ -1140,6 +1170,8 @@ sealed class Hud : Window
         trayLock = new System.Windows.Forms.ToolStripMenuItem("锁定并穿透鼠标") { Checked = preferences.Locked };
         if (hotkeyRegistered) trayLock.ShortcutKeyDisplayString = "Ctrl+Alt+L";
         trayLock.Click += (sender, args) => SetLocked(!preferences.Locked);
+        var resetPosition = new System.Windows.Forms.ToolStripMenuItem("重置位置");
+        resetPosition.Click += (sender, args) => ResetPosition();
         trayPrevious = new System.Windows.Forms.ToolStripMenuItem("上一曲");
         trayPlay = new System.Windows.Forms.ToolStripMenuItem("播放");
         trayNext = new System.Windows.Forms.ToolStripMenuItem("下一曲");
@@ -1158,12 +1190,13 @@ sealed class Hud : Window
         exit.Click += (sender, args) => Close();
         trayMenu.Items.AddRange(new System.Windows.Forms.ToolStripItem[]
         {
-            trayShow, trayLock, traySettings, new System.Windows.Forms.ToolStripSeparator(),
+            trayShow, trayLock, traySettings, resetPosition, new System.Windows.Forms.ToolStripSeparator(),
             trayPrevious, trayPlay, trayNext, new System.Windows.Forms.ToolStripSeparator(), licenses, exit
         });
         tray = new System.Windows.Forms.NotifyIcon
         {
-            Icon = trayIcon, Text = "Spotifast Lyrics HUD", ContextMenuStrip = trayMenu, Visible = true
+            Icon = trayIcon, Text = "Spotifast Lyrics HUD v" + typeof(Hud).Assembly.GetName().Version.ToString(3),
+            ContextMenuStrip = trayMenu, Visible = true
         };
         tray.DoubleClick += (sender, args) => ShowFromTray();
         UpdateTransport();
@@ -1205,6 +1238,7 @@ sealed class Hud : Window
         if (closed) return;
         Show();
         WindowState = WindowState.Normal;
+        QueuePlacement(true);
         if (!preferences.Locked) Activate();
     }
 
@@ -1223,6 +1257,7 @@ sealed class Hud : Window
         }
         if (locked) settingsFrame.Visibility = Visibility.Collapsed;
         PreferencesChanged();
+        QueuePlacement(true);
     }
 
     void SynchronizeUnlockSurface()
@@ -1233,8 +1268,7 @@ sealed class Hud : Window
         {
             if (closed || !preferences.Locked || !IsVisible || !IsLoaded || WindowState == WindowState.Minimized)
             {
-                if (unlockSurface != null) unlockSurface.Hide();
-                lockButton.Opacity = 0.85;
+                if (unlockSurface != null && unlockSurface.IsVisible) unlockSurface.Hide();
                 return;
             }
             if (!lockButton.IsArrangeValid || lockButton.ActualWidth <= 0) return;
@@ -1244,9 +1278,11 @@ sealed class Hud : Window
                 Math.Ceiling(last.X) - Math.Floor(first.X), Math.Ceiling(last.Y) - Math.Floor(first.Y));
             if (unlockSurface == null)
             {
-                var button = ButtonFor("🔒", "解锁窗口", 30, 14);
-                button.FontFamily = lockButton.FontFamily;
+                // Keep all visible pixels on the HUD. The owned window only receives clicks.
+                var button = ButtonFor("", "解锁窗口", 30, 14);
+                button.Effect = null;
                 button.Focusable = false;
+                button.FocusVisualStyle = null;
                 button.Click += (sender, args) => SetLocked(false);
                 System.Windows.Automation.AutomationProperties.SetName(button, "解锁窗口");
                 unlockSurface = new Window
@@ -1256,7 +1292,7 @@ sealed class Hud : Window
                     Left = Left, Top = Top, WindowStyle = WindowStyle.None,
                     ResizeMode = ResizeMode.NoResize, AllowsTransparency = true,
                     Background = Color("#01000000"), ShowInTaskbar = false,
-                    ShowActivated = false, Focusable = false, Topmost = true
+                    ShowActivated = false, Focusable = false
                 };
                 unlockSurface.SourceInitialized += (sender, args) =>
                 {
@@ -1280,17 +1316,11 @@ sealed class Hud : Window
             bool showing = !unlockSurface.IsVisible;
             if (showing || unlockBounds != bounds)
             {
-                SetWindowPos(unlockHandle, new IntPtr(-1), (int)bounds.X, (int)bounds.Y,
-                    (int)bounds.Width, (int)bounds.Height, 0x0210);
-                if (showing)
-                {
-                    unlockSurface.Show();
-                    SetWindowPos(unlockHandle, new IntPtr(-1), (int)bounds.X, (int)bounds.Y,
-                        (int)bounds.Width, (int)bounds.Height, 0x0210);
-                }
-                unlockBounds = bounds;
+                if (showing) unlockSurface.Show();
+                if (SetWindowPos(unlockHandle, IntPtr.Zero, (int)bounds.X, (int)bounds.Y,
+                    (int)bounds.Width, (int)bounds.Height, NoActivate | NoZOrder))
+                    unlockBounds = bounds;
             }
-            lockButton.Opacity = 0;
         }
         finally { updatingUnlockSurface = false; }
     }
@@ -1337,6 +1367,9 @@ sealed class Hud : Window
 
     IntPtr WindowMessage(IntPtr window, int message, IntPtr parameter, IntPtr data, ref bool handled)
     {
+        // WM_DISPLAYCHANGE, WM_DPICHANGED and WM_SETTINGCHANGE / SPI_SETWORKAREA.
+        if (message == 0x007E || message == 0x02E0 || (message == 0x001A && parameter.ToInt64() == 0x002F))
+            QueuePlacement(true);
         if (message == 0x0312 && parameter.ToInt32() == LockHotkeyId)
         {
             SetLocked(!preferences.Locked);
@@ -1398,10 +1431,89 @@ sealed class Hud : Window
         }
     }
 
-    static double ClampWidth(double width)
+    bool CanPlaceWindow
     {
-        double limit = Math.Min(1600, SystemParameters.WorkArea.Width - 16);
-        return Math.Max(Math.Min(330, limit), Math.Min(limit, width));
+        get { return !closed && !positioning && IsLoaded && IsVisible && WindowState == WindowState.Normal; }
+    }
+
+    void RaiseWindow()
+    {
+        // Raising the owner also raises its owned input surface. Never activate or unhide either.
+        SetWindowPos(nativeWindow, HwndTopmost, 0, 0, 0, 0, NoMove | NoSize | NoActivate);
+    }
+
+    void QueuePlacement(bool restore)
+    {
+        if (!CanPlaceWindow) return;
+        restorePending |= restore;
+        if (placementPending) return;
+        placementPending = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            bool useSavedPosition = restorePending;
+            restorePending = placementPending = false;
+            PlaceWindow(useSavedPosition, false);
+        }));
+    }
+
+    void ResetPosition()
+    {
+        preferences.WindowLeft = preferences.WindowBottom = null;
+        ScheduleSave();
+        ShowFromTray();
+    }
+
+    // Screen.WorkingArea and GetWindowRect use device pixels. Keep the anchor in that
+    // coordinate system even for a secondary monitor to the left of the primary.
+    internal static PixelRect FitToWorkArea(PixelRect bounds, PixelRect work)
+    {
+        int width = Math.Min(bounds.Width, work.Width);
+        int height = Math.Min(bounds.Height, work.Height);
+        int x = Math.Max(work.Left, Math.Min(work.Right - width, bounds.Left));
+        int y = Math.Max(work.Top, Math.Min(work.Bottom - height, bounds.Top));
+        return new PixelRect(x, y, width, height);
+    }
+
+    void PlaceWindow(bool restore, bool remember)
+    {
+        WindowRect actual;
+        if (!CanPlaceWindow || !GetWindowRect(nativeWindow, out actual)) return;
+        var scale = nativeSource.CompositionTarget.TransformToDevice;
+        var desired = PixelRect.FromLTRB(actual.Left, actual.Top, actual.Right, actual.Bottom);
+        if (restore)
+        {
+            desired.Width = (int)Math.Ceiling(Math.Max(330, Math.Min(1600, preferences.WindowWidth)) * scale.M11);
+            desired.Height = (int)Math.Ceiling(preferredHeight * scale.M22);
+            var primary = Screen.PrimaryScreen.WorkingArea;
+            desired.X = preferences.WindowLeft ?? primary.Left + (primary.Width - desired.Width) / 2;
+            desired.Y = (preferences.WindowBottom ?? primary.Bottom - (int)Math.Round(26 * scale.M22)) - desired.Height;
+        }
+        // An expanded settings panel may overlap an adjacent display. Its bottom-left
+        // anchor still belongs to the display chosen when the user released the mouse.
+        var monitor = restore
+            ? Screen.FromPoint(new System.Drawing.Point(desired.Left, desired.Bottom - 1))
+            : Screen.FromRectangle(desired);
+        var work = monitor.WorkingArea;
+        var fitted = FitToWorkArea(desired, work);
+        if (fitted.Width <= 0 || fitted.Height <= 0) return;
+        positioning = true;
+        try
+        {
+            if (actual.Right - actual.Left != fitted.Width) Width = fitted.Width / scale.M11;
+            if (actual.Bottom - actual.Top != fitted.Height) Height = fitted.Height / scale.M22;
+            if (actual.Left != fitted.Left || actual.Top != fitted.Top)
+                SetWindowPos(nativeWindow, IntPtr.Zero, fitted.Left, fitted.Top, 0, 0,
+                    NoSize | NoActivate | NoZOrder);
+            if (remember)
+            {
+                preferences.WindowLeft = fitted.Left;
+                preferences.WindowBottom = fitted.Bottom;
+                ScheduleSave();
+            }
+            RaiseWindow();
+        }
+        finally { positioning = false; }
+        SynchronizeUnlockSurface();
     }
 
     double MinimumHudHeight()
@@ -1435,11 +1547,14 @@ sealed class Hud : Window
 
         Point start = new Point();
         Size original = new Size();
+        Size available = new Size();
         Matrix fromPixels = Matrix.Identity;
         grip.DragStarted += (sender, args) =>
         {
             if (preferences.Locked) return;
             fromPixels = PresentationSource.FromVisual(this).CompositionTarget.TransformFromDevice;
+            var work = Screen.FromHandle(nativeWindow).WorkingArea;
+            available = new Size(work.Width * fromPixels.M11, work.Height * fromPixels.M22);
             start = fromPixels.Transform(PointToScreen(Mouse.GetPosition(this)));
             original = new Size(Width, Height);
         };
@@ -1447,8 +1562,8 @@ sealed class Hud : Window
         {
             if (preferences.Locked) return;
             var delta = fromPixels.Transform(PointToScreen(Mouse.GetPosition(this))) - start;
-            Width = ClampWidth(original.Width + delta.X);
-            Height = Math.Max(MinimumHudHeight(), Math.Min(SystemParameters.WorkArea.Height - 16, original.Height + delta.Y));
+            Width = Math.Min(available.Width, Math.Max(330, Math.Min(1600, original.Width + delta.X)));
+            Height = Math.Min(available.Height, Math.Max(MinimumHudHeight(), original.Height + delta.Y));
         };
         grip.DragCompleted += (sender, args) =>
         {
@@ -1462,7 +1577,8 @@ sealed class Hud : Window
             if (Math.Abs(Width - original.Width) < 1 && Math.Abs(Height - original.Height) < 1) return;
             preferences.WindowWidth = (int)Math.Round(Width);
             preferences.WindowHeight = (int)Math.Round(Height);
-            ScheduleSave();
+            preferredHeight = Height;
+            PlaceWindow(false, true);
         };
         return grip;
     }
@@ -1699,7 +1815,7 @@ sealed class Hud : Window
         double newHeight = headerHeight + lyricHeight + previewHeight + 37
             + (preferences.Locked ? 0 : 34) + preferences.BorderWidth * 2;
         if (!settingsOpen && preferences.WindowHeight > 0)
-            newHeight = Math.Max(MinimumHudHeight(), Math.Min(SystemParameters.WorkArea.Height - 16, preferences.WindowHeight));
+            newHeight = Math.Max(MinimumHudHeight(), Math.Min(16384, preferences.WindowHeight));
         double settingsHeight = 0;
         if (settingsOpen)
         {
@@ -1711,11 +1827,16 @@ sealed class Hud : Window
         }
         layout.RowDefinitions[4].Height = new GridLength(settingsHeight);
         if (settingsHeight > 0) newHeight += settingsHeight + 7;
-        double bottom = Top + Height;
-        Height = newHeight;
-        var area = SystemParameters.WorkArea;
-        if (area.Contains(new Point(Left, Top)))
-            Top = Math.Max(area.Top, Math.Min(bottom - newHeight, area.Bottom - newHeight));
+        if (preferredHeight != newHeight)
+        {
+            preferredHeight = newHeight;
+            if (!IsLoaded)
+            {
+                Top += Height - newHeight;
+                Height = newHeight;
+            }
+            else QueuePlacement(true);
+        }
         SynchronizeUnlockSurface();
     }
 
@@ -1806,7 +1927,12 @@ sealed class Hud : Window
 
     async Task PollSafely()
     {
-        try { await RefreshTrack(); }
+        try
+        {
+            if (CanPlaceWindow && (GetWindowStyle(nativeWindow, ExtendedStyleIndex) & TopmostStyle) == 0)
+                RaiseWindow();
+            await RefreshTrack();
+        }
         catch (Exception error)
         {
             if (!Diagnostics.Recoverable(error)) throw;
