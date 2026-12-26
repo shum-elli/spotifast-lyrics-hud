@@ -31,8 +31,8 @@ Requires Windows 10/11, Microsoft .NET Framework 4.8 or 4.8.1, and Sonora or Spo
 settings.json 保存在 EXE 旁，升级时请保留。许可文本已内置，可在托盘菜单“开源许可”中查看和复制。
 Keep settings.json beside the EXE when upgrading. Embedded license texts can be read and copied via the tray menu: 开源许可 (Open-source licenses).
 
-新增 Sonora 支持，已在 0.55.1 上验证歌词同步。默认自动跟随正在播放的客户端。右键托盘图标 → 播放器，可固定使用 Sonora 或 Spotifast。请在 Sonora 中开启歌词，浮窗会跟随当前选中的版本。
-Adds Sonora support with lyric sync verified on 0.55.1. The overlay follows the active player by default. Right-click the tray icon and choose 播放器 (Player) to select Sonora or Spotifast. Enable lyrics in Sonora to display its selected version.
+优化透明背景下歌名和歌手的可读性。标题使用半粗体和细描边。可在“外观 → 标题字体”中单独选择字体。窄窗口优先显示标题，解锁后悬停可查看完整歌名和歌手。
+The title now uses semibold text and a thin outline for better contrast on transparent backgrounds. Choose a separate title font under 外观 → 标题字体. Narrow windows prioritise the title. Hover over it while unlocked to see the full track and artist.
 "@
 [IO.File]::WriteAllText((Join-Path $output 'RELEASE_NOTES.txt'), $notes)
 Write-Output ('Packaged ' + $standalone)

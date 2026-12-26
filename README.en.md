@@ -26,6 +26,8 @@ The HUD follows the active player automatically. If both players have the same p
 
 Drag the title, status text, or empty space across the top bar to move the overlay. Drag the bottom-right handle to resize it. Open the gear button to change appearance and lyrics settings; sliders, dropdowns, and checkboxes follow the accent colour.
 
+The title uses the lyric font by default. Choose **外观 → 标题字体** (Appearance → Title font) to set a separate typeface for the track and artist. Adjust the size under **歌词 → 标题字号** (Lyrics → Title size). A thin outline adapts to the accent colour. Narrow windows prioritise the title. Hover over it while unlocked to see the full text.
+
 The overlay provides previous, play/pause, and next controls with transparent backgrounds. Locking prevents movement and resizing, hides every control except the unlock button, and lets mouse input pass through the lyrics. The unlock button accepts clicks without activating the overlay. Lock state is saved.
 
 Use **Ctrl+Alt+L** or the tray menu to toggle locking. Settings show a warning if another application has reserved the shortcut.

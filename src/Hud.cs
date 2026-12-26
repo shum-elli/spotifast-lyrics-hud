@@ -690,6 +690,7 @@ sealed class Preferences
     public string HighlightColor { get; set; }
     public string BorderColor { get; set; }
     public string FontName { get; set; }
+    public string TitleFontName { get; set; }
     public int BorderWidth { get; set; }
     public int CornerRadius { get; set; }
     public int WindowWidth { get; set; }
@@ -787,6 +788,7 @@ sealed class Hud : Window
     readonly TextBlock settingsNotice;
     readonly Preferences preferences;
     readonly SolidColorBrush highlight = new SolidColorBrush();
+    readonly SolidColorBrush titleEdge = new SolidColorBrush();
     readonly DispatcherTimer save = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
     readonly DispatcherTimer poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
     readonly DispatcherTimer render = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
@@ -946,17 +948,19 @@ sealed class Hud : Window
 
         source = Text(11, "#FF9EACBA");
         source.Margin = new Thickness(10, 0, 11, 0);
+        header.SizeChanged += (sender, args) =>
+        {
+            // A long provider label must not push the song title out of a narrow HUD.
+            source.Visibility = args.NewSize.Width < 440 ? Visibility.Collapsed : Visibility.Visible;
+            source.MaxWidth = Math.Max(0, args.NewSize.Width - 365);
+        };
         DockPanel.SetDock(source, Dock.Right);
         header.Children.Add(source);
-        title = Text(12, "#FF9AE5BD");
-        title.FontWeight = FontWeights.Medium;
-        TextOptions.SetTextFormattingMode(title, TextFormattingMode.Display);
-        TextOptions.SetTextRenderingMode(title, TextRenderingMode.Grayscale);
-        TextOptions.SetTextHintingMode(title, TextHintingMode.Fixed);
+        title = TitleText();
         title.Cursor = Cursors.SizeAll;
         title.ToolTip = "按住拖动浮窗";
         title.Background = Brushes.Transparent;
-        header.Children.Add(title);
+        header.Children.Add(TitleWithEdge());
 
         current = Text(27, "#FFF6FAFC");
         current.FontWeight = FontWeights.SemiBold;
@@ -1030,7 +1034,7 @@ sealed class Hud : Window
 
         preferences.FontSize = AddSlider(playbackSettings, "歌词字号", 16, 52, 1, preferences.FontSize, "",
             value => preferences.FontSize = value);
-        preferences.TitleFontSize = AddSlider(playbackSettings, "歌名字号", 10, 32, 1, preferences.TitleFontSize, "",
+        preferences.TitleFontSize = AddSlider(playbackSettings, "标题字号", 10, 32, 1, preferences.TitleFontSize, "",
             value => preferences.TitleFontSize = value);
         preferences.OffsetMs = AddSlider(playbackSettings, "歌词提前量", -2000, 2000, 50, preferences.OffsetMs, " ms",
             value => preferences.OffsetMs = value);
@@ -1117,6 +1121,43 @@ sealed class Hud : Window
         {
             if (preferences.Locked) SynchronizeUnlockSurface();
         };
+    }
+
+    sealed class TitleEdgeText : TextBlock
+    {
+        protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() { return null; }
+    }
+
+    static TextBlock TitleText(bool edge = false)
+    {
+        TextBlock text = edge ? new TitleEdgeText() : new TextBlock();
+        text.FontWeight = FontWeights.SemiBold;
+        text.VerticalAlignment = VerticalAlignment.Center;
+        text.TextTrimming = TextTrimming.CharacterEllipsis;
+        text.TextWrapping = TextWrapping.NoWrap;
+        TextOptions.SetTextFormattingMode(text, TextFormattingMode.Display);
+        TextOptions.SetTextRenderingMode(text, TextRenderingMode.Grayscale);
+        TextOptions.SetTextHintingMode(text, TextHintingMode.Fixed);
+        return text;
+    }
+
+    Grid TitleWithEdge()
+    {
+        // Keep the foreground on the pixel grid. Only the four non-interactive
+        // copies move, so a transparent window needs no blur or opaque label.
+        var layer = new Grid();
+        foreach (var offset in new[] { new Vector(-1, 0), new Vector(1, 0), new Vector(0, -1), new Vector(0, 1) })
+        {
+            var edge = TitleText(true);
+            edge.IsHitTestVisible = false;
+            edge.Foreground = titleEdge;
+            edge.RenderTransform = new TranslateTransform(offset.X, offset.Y);
+            foreach (var property in new[] { TextBlock.TextProperty, TextBlock.FontFamilyProperty, TextBlock.FontSizeProperty })
+                edge.SetBinding(property, new System.Windows.Data.Binding { Source = title, Path = new PropertyPath(property) });
+            layer.Children.Add(edge);
+        }
+        layer.Children.Add(title);
+        return layer;
     }
 
     public static bool CanDragHeader(DependencyObject target)
@@ -1650,33 +1691,44 @@ sealed class Hud : Window
         return grip;
     }
 
-    void BuildAppearance()
+    void AddFontPicker(string label, List<string> names, string selected, Action<string> set)
     {
         var fontRow = new DockPanel { Height = 38 };
         appearanceSettings.Children.Add(fontRow);
         var fontLabel = Text(13, "#FFD1DCE9");
-        fontLabel.Text = "歌词字体";
+        fontLabel.Text = label;
         fontLabel.Width = 112;
         fontRow.Children.Add(fontLabel);
-        var names = Fonts.SystemFontFamilies.Select(f => f.Source).Distinct()
-            .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase).ToList();
-        if (!names.Contains(preferences.FontName)) preferences.FontName = "Microsoft YaHei UI";
-        if (!names.Contains(preferences.FontName)) names.Insert(0, preferences.FontName);
         var fonts = new ComboBox
         {
-            ItemsSource = names, SelectedItem = preferences.FontName,
+            ItemsSource = names, SelectedItem = selected,
             MaxDropDownHeight = 240, Height = 32, IsTextSearchEnabled = true,
             Style = (Style)settingsFrame.Resources["HudComboBox"],
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        System.Windows.Automation.AutomationProperties.SetName(fonts, "歌词字体");
+        System.Windows.Automation.AutomationProperties.SetName(fonts, label);
         fonts.SelectionChanged += (sender, args) =>
         {
             if (fonts.SelectedItem == null) return;
-            preferences.FontName = (string)fonts.SelectedItem;
+            set((string)fonts.SelectedItem);
             PreferencesChanged();
         };
         fontRow.Children.Add(fonts);
+    }
+
+    void BuildAppearance()
+    {
+        var names = Fonts.SystemFontFamilies.Select(f => f.Source).Distinct()
+            .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        if (!names.Contains(preferences.FontName)) preferences.FontName = "Microsoft YaHei UI";
+        if (!names.Contains(preferences.FontName)) names.Insert(0, preferences.FontName);
+        if (!names.Contains(preferences.TitleFontName)) preferences.TitleFontName = null;
+        AddFontPicker("歌词字体", names, preferences.FontName, name => preferences.FontName = name);
+        const string follow = "跟随歌词字体";
+        var titleFonts = new List<string>(names);
+        titleFonts.Insert(0, follow);
+        AddFontPicker("标题字体", titleFonts, preferences.TitleFontName ?? follow,
+            name => preferences.TitleFontName = name == follow ? null : name);
 
         var colors = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(-3, 7, -3, 8) };
         appearanceSettings.Children.Add(colors);
@@ -1827,6 +1879,11 @@ sealed class Hud : Window
         highlight.Color = accent;
         settingsFrame.Resources["AccentBrush"] = new SolidColorBrush(accent);
         title.Foreground = highlight;
+        // Select the edge against the accent itself, since the desktop behind us can change.
+        double brightness = (accent.R * 0.299 + accent.G * 0.587 + accent.B * 0.114) / 255;
+        titleEdge.Color = brightness >= 0.46
+            ? System.Windows.Media.Color.FromArgb(155, 10, 13, 23)
+            : System.Windows.Media.Color.FromArgb(170, 250, 251, 255);
         lyricColor = textBrush.Color;
         if (glyphPaint != null)
         {
@@ -1839,7 +1896,8 @@ sealed class Hud : Window
         var font = new FontFamily(preferences.FontName + ", Microsoft YaHei UI, Segoe UI");
         current.FontFamily = font;
         next.FontFamily = font;
-        title.FontFamily = font;
+        title.FontFamily = preferences.TitleFontName == null ? font
+            : new FontFamily(preferences.TitleFontName + ", Microsoft YaHei UI, Segoe UI");
         title.FontSize = preferences.TitleFontSize;
         current.FontSize = preferences.FontSize;
         current.LineHeight = Math.Ceiling(preferences.FontSize * 1.18);
@@ -1858,7 +1916,6 @@ sealed class Hud : Window
         resizeGrip.IsEnabled = !preferences.Locked;
         title.Cursor = preferences.Locked ? Cursors.Arrow : Cursors.SizeAll;
         headerDragArea.Cursor = preferences.Locked ? Cursors.Arrow : Cursors.SizeAll;
-        title.ToolTip = preferences.Locked ? "窗口已锁定" : "拖动顶部移动浮窗";
         lockButton.Content = preferences.Locked ? "🔒" : "🔓";
         lockButton.ToolTip = preferences.Locked
             ? "点击解锁窗口，也可用 Ctrl+Alt+L 或托盘"
@@ -1879,6 +1936,7 @@ sealed class Hud : Window
         layout.RowDefinitions[0].Height = new GridLength(headerHeight);
         layout.RowDefinitions[2].Height = new GridLength(previewHeight);
         double lyricHeight = settingsOpen ? Math.Ceiling(52 * 1.18) * 2 : current.MaxHeight;
+        if (settingsOpen && appearanceSelected) lyricHeight = Math.Max(current.MaxHeight, lyricHeight - 38);
         double newHeight = headerHeight + lyricHeight + previewHeight + 37
             + (preferences.Locked ? 0 : 34) + preferences.BorderWidth * 2;
         if (!settingsOpen && preferences.WindowHeight > 0)
@@ -2227,7 +2285,11 @@ sealed class Hud : Window
             sourceText = sourceText.Length == 0 ? "Sonora" : "Sonora · " + sourceText;
         if (preferences.Locked)
             sourceText = hotkeyRegistered ? "鼠标穿透 · Ctrl+Alt+L" : "鼠标穿透 · 点击锁图标解锁";
-        if (title.Text != trackText) title.Text = trackText;
+        if (title.Text != trackText)
+        {
+            title.Text = trackText;
+            title.ToolTip = trackText;
+        }
         if (source.Text != sourceText) source.Text = sourceText;
         UpdateTransport();
         DrawCurrentLine(currentText, prefix, fillEnd, fraction);

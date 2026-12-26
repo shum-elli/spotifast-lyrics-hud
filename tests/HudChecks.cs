@@ -80,6 +80,7 @@ static class HudChecks
     static void RunChecks()
     {
         CheckWorkAreas();
+        CheckTitle();
         SonoraChecks.Run();
         CheckPlaylistBeforeHistory();
         Require(Hud.LicenseText("HUD.LICENSE").Contains("Copyright (c) 2026 shum-elli"));
@@ -387,6 +388,66 @@ static class HudChecks
         restored.Close();
         Console.WriteLine("Native click-through and no-activation flags toggle correctly. Hotkey messages unlock without activation.");
         Console.WriteLine("Only the HUD draws the lock. Its input surface follows visibility, restore and reset without activation.");
+    }
+
+    static void CheckTitle()
+    {
+        const BindingFlags access = BindingFlags.Instance | BindingFlags.NonPublic;
+        var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+        var prefs = serializer.Deserialize<Preferences>(
+            @"{""TitleFontSize"":16,""WindowWidth"":330,""FontName"":""Segoe UI"",""HighlightColor"":""#A6A6FF""}");
+        var hud = new Hud(prefs);
+        var title = (TextBlock)typeof(Hud).GetField("title", access).GetValue(hud);
+        var source = (TextBlock)typeof(Hud).GetField("source", access).GetValue(hud);
+        var current = (TextBlock)typeof(Hud).GetField("current", access).GetValue(hud);
+        var edge = (SolidColorBrush)typeof(Hud).GetField("titleEdge", access).GetValue(hud);
+        var panel = (StackPanel)typeof(Hud).GetField("appearanceSettings", access).GetValue(hud);
+        var pickers = panel.Children.OfType<DockPanel>().SelectMany(p => p.Children.OfType<ComboBox>()).ToArray();
+        var save = (DispatcherTimer)typeof(Hud).GetField("save", access).GetValue(hud);
+        Require(pickers.Length == 2 && pickers[1].SelectedIndex == 0);
+        Require(title.FontFamily == current.FontFamily && title.FontWeight == FontWeights.SemiBold);
+        Require(TextOptions.GetTextFormattingMode(title) == TextFormattingMode.Display && title.Effect == null);
+        Require(((SolidColorBrush)title.Foreground).Color.R == 166 && edge.Color.R < 50);
+        var song = new Track { Title = "中文标题与较长的歌名", Artist = "Test artist",
+            Playing = true, Player = PlayerKind.Sonora };
+        typeof(Hud).GetField("track", access).SetValue(hud, song);
+        typeof(Hud).GetField("lyrics", access).SetValue(hud, new Lyrics
+        {
+            lines = new List<Line> { new Line { text = "示例" } }, Source = "Sonora"
+        });
+        prefs.TitleFontSize = 32;
+        prefs.HighlightColor = "#111122";
+        pickers[1].SelectedItem = "Arial";
+        save.Stop();
+        Require(title.FontFamily.Source.StartsWith("Arial,") && current.FontFamily.Source.StartsWith("Segoe UI,"));
+        Require(serializer.Deserialize<Preferences>(serializer.Serialize(prefs)).TitleFontName == "Arial");
+        Require(edge.Color.R > 200 && ((SolidColorBrush)title.Foreground).Color.R == 17);
+        var content = (FrameworkElement)hud.Content;
+        Action<double> arrange = width =>
+        {
+            var size = new Size(width, hud.Height);
+            content.Measure(size);
+            content.Arrange(new Rect(size));
+            content.UpdateLayout();
+            FlushLayout();
+        };
+        arrange(330);
+        Require(title.ActualWidth >= 120 && source.Visibility == Visibility.Collapsed);
+        Require(title.FontSize == 32 && Equals(title.ToolTip, song.DisplayLabel(true)));
+        var parts = ((Grid)title.Parent).Children.OfType<TextBlock>().ToArray();
+        Require(parts.Length == 5 && parts.Last() == title);
+        foreach (var part in parts.Take(4))
+            Require(!part.IsHitTestVisible && part.Text == title.Text && part.FontFamily == title.FontFamily
+                && part.FontSize == title.FontSize && part.ActualWidth == title.ActualWidth);
+        pickers[0].SelectedItem = "Times New Roman";
+        save.Stop();
+        Require(title.FontFamily.Source.StartsWith("Arial,") && prefs.FontName == "Times New Roman");
+        pickers[1].SelectedIndex = 0;
+        save.Stop();
+        arrange(700);
+        Require(source.Visibility == Visibility.Visible && title.FontFamily == current.FontFamily && prefs.TitleFontName == null);
+        hud.Close();
+        Console.WriteLine("Title contrast, independent typeface, font fallback and narrow window checks passed.");
     }
 
     static void CheckPlacement(Hud hud, Preferences prefs, IntPtr handle)
