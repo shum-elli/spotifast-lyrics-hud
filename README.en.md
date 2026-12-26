@@ -6,7 +6,7 @@
 
 Actual UI controls rendered with demonstration track information.
 
-An always-on-top lyrics overlay for [Spotifast](https://github.com/crmne/spotifast), built with C# and WPF. Includes gradual highlighting, Simplified Chinese conversion, and adjustable fonts, colours, transparency, borders, and window size.
+An always-on-top lyrics overlay for [Spotifast](https://github.com/crmne/spotifast) and [Sonora](https://sonorahq.org/), built with C# and WPF. Includes gradual highlighting, Simplified Chinese conversion, and adjustable fonts, colours, transparency, borders, and window size.
 
 ## Download and run
 
@@ -16,11 +16,13 @@ Requirements:
 
 - Windows 10 or 11.
 - **Microsoft .NET Framework 4.8 or 4.8.1**. Windows 10 1903+ includes 4.8; Windows 11 includes 4.8 or 4.8.1. [Download the runtime](https://dotnet.microsoft.com/download/dotnet-framework/net48).
-- Spotifast running under the same Windows account. Tested with version 0.17.1 at `%LOCALAPPDATA%\Programs\Spotifast\spotifast.exe`.
+- Sonora or Spotifast running under the same Windows account. Tested with Sonora 0.55.1 and Spotifast 0.17.1. The expected Spotifast path is `%LOCALAPPDATA%\Programs\Spotifast\spotifast.exe`.
 
 Settings are saved in `settings.json` beside the EXE. Keep this file when upgrading. License texts are embedded: right-click the tray icon and select **开源许可** (Open-source licenses) to read or copy them. No separate instruction or license files are required beside the EXE.
 
 ## Controls
+
+The HUD follows the active player automatically. If both players have the same playback state, it stays with the current player or picks Sonora on first launch. Right-click the tray icon and choose **播放器** (Player) to select Sonora or Spotifast manually. Your choice is saved. The playback controls target the player shown in the HUD.
 
 Drag the title, status text, or empty space across the top bar to move the overlay. Drag the bottom-right handle to resize it. Open the gear button to change appearance and lyrics settings; sliders, dropdowns, and checkboxes follow the accent colour.
 
@@ -33,6 +35,10 @@ The app stays in the system tray. Hover over the icon to check the version. Doub
 When you finish moving or resizing the overlay, it stays clear of the current screen’s taskbar and remembers its position. Choose **重置位置** (Reset position) from the tray menu to move it to the bottom centre of your primary screen. This keeps your lock and appearance settings.
 
 ## Lyrics
+
+**Sonora** supplies the lyrics currently selected in the player over a local connection. Enable lyrics in Sonora. The HUD checks on track changes, retries while lyrics load and picks up a different version within about three seconds. It supports timed lines, plain text and instrumental tracks. Sonora reports playback in whole seconds and line times in milliseconds. The HUD estimates highlighting between updates. In Sonora mode the HUD keeps track information local.
+
+**Spotifast**
 
 Reads Spotifast's local lyric cache, matching tracks through play history, the current playlist, and other cached playlists. First plays do not need to wait for Spotifast's roughly 30-second history threshold. Localized artist names are accepted only when the saved track ID, title, album, duration, and artwork match. Uses Spotifast cached lyrics first, including plain text. Queries LRCLIB only when no local lyrics exist. Online lookups send the track title, artist, album, and duration. Cache compatibility depends on the Spotifast version. Checks the local cache every three seconds throughout playback, even after online synced lyrics have loaded. New or revised Spotifast lyrics take precedence; unchanged content is not redrawn. A fresh v2 negative cache result overrides the legacy cache, following Spotifast.
 
@@ -60,7 +66,7 @@ Ten historical source snapshots are available in the [versions/v0.1.0 through ve
 
 ## Feedback
 
-Everyone is welcome to [open an Issue](https://github.com/shum-elli/spotifast-lyrics-hud/issues) with bugs, feature requests, or suggestions. For bugs, please include your HUD and Spotifast versions, reproduction steps, and screenshots when possible. For lyric issues, also include the track title and artist.
+Everyone is welcome to [open an Issue](https://github.com/shum-elli/spotifast-lyrics-hud/issues) with bugs, feature requests, or suggestions. For bugs, please include your HUD and player versions, reproduction steps, and screenshots when possible. For lyric issues, also include the track title and artist.
 
 ## License
 

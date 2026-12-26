@@ -26,11 +26,13 @@ using Screen = System.Windows.Forms.Screen;
 
 sealed class Track
 {
+    public PlayerKind Player;
+    public string PlayerId;
     public string Title, Artist, Album, Cover;
     public long Position, Duration;
     public bool Playing;
     string simplifiedLabel;
-    public string Key { get { return Title + "\t" + Artist + "\t" + Album + "\t" + Duration + "\t" + Cover; } }
+    public string Key { get { return Player + "\t" + PlayerId + "\t" + Title + "\t" + Artist + "\t" + Album + "\t" + Duration + "\t" + Cover; } }
     public string LeadArtist { get { return Artist.Split(new[] { ", " }, StringSplitOptions.None)[0]; } }
 
     public string DisplayLabel(bool simplify)
@@ -45,11 +47,12 @@ sealed class PlaybackTimeline
 {
     double anchor, sampledAt, advancedAt, rate;
     long previousPosition;
-    bool ready, playing;
+    bool ready, playing, wholeSeconds;
 
     public double Position(double now)
     {
-        return anchor + (playing ? Math.Min(1200, Math.Max(0, now - sampledAt)) * rate : 0);
+        double position = anchor + (playing ? Math.Min(1200, Math.Max(0, now - sampledAt)) * rate : 0);
+        return wholeSeconds ? Math.Min(position, previousPosition + 1000.0) : position;
     }
 
     public void Update(Track track, double now, bool changed)
@@ -61,6 +64,29 @@ sealed class PlaybackTimeline
         }
 
         double predicted = Position(now);
+        wholeSeconds = track.Player == PlayerKind.Sonora;
+        if (wholeSeconds)
+        {
+            // Sonora floors position to seconds. Only the edge of a second provides
+            // a new clock sample. Repeated readings mustn't rewind the colour fill.
+            bool resetClock = !ready || changed || track.Position < previousPosition
+                || track.Position > previousPosition + 1000;
+            if (resetClock || !playing)
+                anchor = resetClock || track.Position != previousPosition ? track.Position : predicted;
+            else if (track.Position == previousPosition)
+                anchor = predicted;
+            else
+            {
+                double edge = track.Position + Math.Min(150, (now - sampledAt) / 2);
+                anchor = Math.Max(predicted, edge);
+            }
+            rate = 1;
+            sampledAt = now;
+            previousPosition = track.Position;
+            playing = track.Playing;
+            ready = true;
+            return;
+        }
         double error = track.Position - predicted;
         bool advanced = track.Position != previousPosition;
         bool jumped = advanced && (track.Position < previousPosition - 120 || Math.Abs(error) > 450);
@@ -314,7 +340,9 @@ static class Lookup
         Func<Track, Lyrics> localReader = null)
     {
         var available = localReader == null ? ReadLocal(track) : localReader(track);
-        // Spotifast's own chosen words take precedence, including plain lyrics.
+        // Sonora manages its own lyric providers and disabled state. Keep its
+        // metadata local even if it has not finished loading the selected lyrics.
+        if (track.Player == PlayerKind.Sonora) return available;
         if (available != null || string.IsNullOrWhiteSpace(track.Artist) || track.Duration <= 0) return available;
         if (available == null) available = await FindExact(track, token).ConfigureAwait(false);
         if (available == null || IsTimed(available) || string.IsNullOrWhiteSpace(track.Album)) return available;
@@ -432,6 +460,7 @@ static class Lookup
 
     public static Lyrics ReadLocal(Track track)
     {
+        if (track.Player == PlayerKind.Sonora) return Sonora.ReadLyrics(track);
         return ReadLocal(track, Spotifast.Root);
     }
 
@@ -541,7 +570,7 @@ static class Lookup
         return CleanCached(record, path, source);
     }
 
-    static Lyrics CleanCached(Cache record, string path, string source)
+    internal static Lyrics CleanCached(Cache record, string path, string source)
     {
         var lyrics = record == null ? null : record.found;
         if (lyrics == null || lyrics.lines == null) return null;
@@ -670,6 +699,7 @@ sealed class Preferences
     public int TitleFontSize { get; set; }
     public bool SimplifiedLyrics { get; set; }
     public bool Locked { get; set; }
+    public PlayerKind? PreferredPlayer { get; set; }
 
     public Preferences()
     {
@@ -783,6 +813,8 @@ sealed class Hud : Window
     System.Windows.Forms.ContextMenuStrip trayMenu;
     System.Drawing.Icon trayIcon;
     System.Windows.Forms.ToolStripMenuItem trayShow, trayLock, traySettings, trayPrevious, trayPlay, trayNext;
+    System.Windows.Forms.ToolStripMenuItem trayPlayer;
+    int playerRevision;
     bool transportBusy;
     bool? displayedPlaying;
     IntPtr nativeWindow;
@@ -1172,6 +1204,11 @@ sealed class Hud : Window
         trayLock.Click += (sender, args) => SetLocked(!preferences.Locked);
         var resetPosition = new System.Windows.Forms.ToolStripMenuItem("重置位置");
         resetPosition.Click += (sender, args) => ResetPosition();
+        trayPlayer = new System.Windows.Forms.ToolStripMenuItem("播放器");
+        AddPlayerOption("自动跟随", null);
+        AddPlayerOption("Sonora", PlayerKind.Sonora);
+        AddPlayerOption("Spotifast", PlayerKind.Spotifast);
+        UpdatePlayerMenu();
         trayPrevious = new System.Windows.Forms.ToolStripMenuItem("上一曲");
         trayPlay = new System.Windows.Forms.ToolStripMenuItem("播放");
         trayNext = new System.Windows.Forms.ToolStripMenuItem("下一曲");
@@ -1191,7 +1228,7 @@ sealed class Hud : Window
         trayMenu.Items.AddRange(new System.Windows.Forms.ToolStripItem[]
         {
             trayShow, trayLock, traySettings, resetPosition, new System.Windows.Forms.ToolStripSeparator(),
-            trayPrevious, trayPlay, trayNext, new System.Windows.Forms.ToolStripSeparator(), licenses, exit
+            trayPlayer, trayPrevious, trayPlay, trayNext, new System.Windows.Forms.ToolStripSeparator(), licenses, exit
         });
         tray = new System.Windows.Forms.NotifyIcon
         {
@@ -1200,6 +1237,35 @@ sealed class Hud : Window
         };
         tray.DoubleClick += (sender, args) => ShowFromTray();
         UpdateTransport();
+    }
+
+    void AddPlayerOption(string name, PlayerKind? value)
+    {
+        var item = new System.Windows.Forms.ToolStripMenuItem(name) { Tag = value };
+        item.Click += async (sender, args) =>
+        {
+            if (preferences.PreferredPlayer == value) return;
+            preferences.PreferredPlayer = value;
+            playerRevision++;
+            if (lookup != null) lookup.Cancel();
+            track = null;
+            lyrics = null;
+            misses = 0;
+            UpdatePlayerMenu();
+            RenderSafely();
+            ScheduleSave();
+            await PollSafely();
+        };
+        trayPlayer.DropDownItems.Add(item);
+    }
+
+    void UpdatePlayerMenu()
+    {
+        if (trayPlayer == null) return;
+        foreach (System.Windows.Forms.ToolStripMenuItem option in trayPlayer.DropDownItems)
+            option.Checked = Equals(option.Tag, preferences.PreferredPlayer);
+        trayPlayer.Text = "播放器 · " + (track != null ? track.Player.ToString()
+            : preferences.PreferredPlayer.HasValue ? preferences.PreferredPlayer.ToString() : "自动跟随");
     }
 
     internal static string LicenseText(string resource)
@@ -1385,19 +1451,20 @@ sealed class Hud : Window
 
     async Task SendPlayback(string command)
     {
-        if (transportBusy || closed) return;
+        if (transportBusy || closed || track == null) return;
+        var player = track.Player;
         transportBusy = true;
         UpdateTransport();
         try
         {
-            await Task.Run(() => Spotifast.Send(command));
+            await Task.Run(() => PlayerHub.Send(player, command));
             if (!closed) await RefreshTrack();
         }
         catch (Exception error)
         {
             if (!Diagnostics.Recoverable(error)) throw;
             if (!closed && tray != null)
-                tray.ShowBalloonTip(3500, "Spotifast 播放控制", error.Message, System.Windows.Forms.ToolTipIcon.Warning);
+                tray.ShowBalloonTip(3500, player + " 播放控制", error.Message, System.Windows.Forms.ToolTipIcon.Warning);
         }
         finally
         {
@@ -1856,7 +1923,7 @@ sealed class Hud : Window
 
     void ImportLyrics()
     {
-        if (track == null) { settingsNotice.Text = "请先在 Spotifast 播放一首歌"; return; }
+        if (track == null) { settingsNotice.Text = "请先在 Sonora 或 Spotifast 播放一首歌"; return; }
         var key = track.Key;
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
@@ -1897,20 +1964,27 @@ sealed class Hud : Window
         if (reading || closed) return;
         reading = true;
         Track latest = null;
-        try { latest = await Task.Run(() => Spotifast.Read()); }
+        int revision = playerRevision;
+        var preferred = preferences.PreferredPlayer;
+        PlayerKind? previous = track == null ? (PlayerKind?)null : track.Player;
+        try { latest = await Task.Run(() => PlayerHub.Read(preferred, previous)); }
         catch (System.ComponentModel.Win32Exception) { }
         catch (IOException) { }
         catch (InvalidOperationException) { }
         catch (AggregateException) { }
         finally { reading = false; }
-        if (closed) return;
+        if (closed || revision != playerRevision) return;
         if (latest == null && track != null && ++misses < 2) return;
         if (latest != null) misses = 0;
+        var interval = TimeSpan.FromMilliseconds(latest != null && latest.Player == PlayerKind.Sonora && latest.Playing ? 200 : 600);
+        if (poll.Interval != interval) poll.Interval = interval;
         bool changed = (latest == null ? null : latest.Key) != (track == null ? null : track.Key);
         track = latest;
         timeline.Update(latest, clock.Elapsed.TotalMilliseconds, changed);
         if (changed)
         {
+            playerRevision++;
+            UpdatePlayerMenu();
             if (lookup != null) lookup.Cancel();
             lyrics = null;
             plainIndex = 0;
@@ -1918,7 +1992,12 @@ sealed class Hud : Window
             retryAt = DateTime.MaxValue;
             cacheCheckAt = DateTime.MaxValue;
         }
-        if (latest != null && (changed || DateTime.UtcNow >= retryAt))
+        if (latest != null && latest.Player == PlayerKind.Sonora)
+        {
+            if (changed || DateTime.UtcNow >= cacheCheckAt || DateTime.UtcNow >= retryAt)
+                await RefreshSonora(latest, changed);
+        }
+        else if (latest != null && (changed || DateTime.UtcNow >= retryAt))
             await RefreshLyrics(latest);
         else if (latest != null && DateTime.UtcNow >= cacheCheckAt)
             await RefreshCachedTiming(latest);
@@ -1956,6 +2035,36 @@ sealed class Hud : Window
             status = "歌词显示异常，正在重新读取…";
             retryAt = DateTime.UtcNow.AddSeconds(3);
         }
+    }
+
+    async Task RefreshSonora(Track latest, bool changed)
+    {
+        int revision = playerRevision;
+        retryAt = DateTime.MaxValue;
+        cacheCheckAt = DateTime.UtcNow.AddSeconds(3);
+        if (changed)
+        {
+            status = "等待 Sonora 歌词";
+            RenderLyrics();
+        }
+        string state = null;
+        var result = await Task.Run(() => Sonora.ReadLyrics(latest, out state));
+        if (closed || revision != playerRevision || track == null || latest.Key != track.Key) return;
+        if (result != null)
+        {
+            ApplyCachedLyrics(latest, lyrics, result);
+            return;
+        }
+        switch (state)
+        {
+            case "disabled": status = "Sonora 已关闭歌词"; break;
+            case "missing": status = "Sonora 没有找到歌词"; break;
+            case "failed": status = "Sonora 暂时无法获取歌词"; break;
+            default:
+                cacheCheckAt = DateTime.UtcNow.AddMilliseconds(500);
+                return;
+        }
+        lyrics = null;
     }
 
     async Task RefreshCachedTiming(Track latest)
@@ -2048,9 +2157,10 @@ sealed class Hud : Window
     void RenderLyrics()
     {
         var selected = CurrentLyrics();
-        string trackText = track == null ? "SPOTIFAST · 桌面歌词" : track.DisplayLabel(preferences.SimplifiedLyrics);
+        string trackText = track == null ? "桌面歌词" : track.DisplayLabel(preferences.SimplifiedLyrics);
         string sourceText = track == null ? "" : (!track.Playing ? "已暂停" : (selected == null ? "" : selected.Source));
-        string currentText = track == null ? "等待 Spotifast 播放" : status;
+        string currentText = track == null ? "等待 " + (preferences.PreferredPlayer.HasValue
+            ? preferences.PreferredPlayer.ToString() : "Sonora 或 Spotifast") + " 播放" : status;
         string nextText = "";
         int prefix = -1;
         int fillEnd = -1;
@@ -2112,6 +2222,9 @@ sealed class Hud : Window
             }
         }
 
+        if (!preferences.Locked && track != null && track.Player == PlayerKind.Sonora &&
+            !sourceText.StartsWith("Sonora", StringComparison.Ordinal))
+            sourceText = sourceText.Length == 0 ? "Sonora" : "Sonora · " + sourceText;
         if (preferences.Locked)
             sourceText = hotkeyRegistered ? "鼠标穿透 · Ctrl+Alt+L" : "鼠标穿透 · 点击锁图标解锁";
         if (title.Text != trackText) title.Text = trackText;
@@ -2257,11 +2370,11 @@ static class Program
         {
             try
             {
-                var track = Spotifast.Read();
-                if (track == null) { File.WriteAllText(args[1], "No Spotifast track"); return 1; }
+                var track = PlayerHub.Read(Preferences.Load().PreferredPlayer, null);
+                if (track == null) { File.WriteAllText(args[1], "No active player"); return 1; }
                 var lyrics = Lookup.Find(track, CancellationToken.None).GetAwaiter().GetResult();
                 int active = lyrics == null || !lyrics.synced ? -1 : Hud.ActiveLine(lyrics.lines, track.Position);
-                File.WriteAllText(args[1], string.Format(
+                File.WriteAllText(args[1], track.Player + " | " + string.Format(
                     "{0} | {1} | playing={2} | position={3} | source={4} | synced={5} | lines={6} | activeIndex={7}",
                     track.Title, track.Artist, track.Playing, track.Position,
                     lyrics == null ? "none" : lyrics.Source, lyrics != null && lyrics.synced,

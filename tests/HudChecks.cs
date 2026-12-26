@@ -80,6 +80,7 @@ static class HudChecks
     static void RunChecks()
     {
         CheckWorkAreas();
+        SonoraChecks.Run();
         CheckPlaylistBeforeHistory();
         Require(Hud.LicenseText("HUD.LICENSE").Contains("Copyright (c) 2026 shum-elli"));
         Require(Hud.LicenseText("OpenCC.LICENSE").Contains("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"));
@@ -292,6 +293,17 @@ static class HudChecks
         hud.UpdateLayout();
         FlushLayout();
         Require(Screen.FromHandle(handle).WorkingArea.Contains(Bounds(hud)));
+        var players = (System.Windows.Forms.ToolStripMenuItem)typeof(Hud).GetField("trayPlayer", access).GetValue(hud);
+        Require(players.DropDownItems.Count == 3 && !prefs.PreferredPlayer.HasValue);
+        foreach (int index in new[] { 1, 2, 0 })
+        {
+            var entry = (System.Windows.Forms.ToolStripMenuItem)players.DropDownItems[index];
+            entry.PerformClick();
+            ((DispatcherTimer)typeof(Hud).GetField("save", access).GetValue(hud)).Stop();
+            Require(entry.Checked && players.DropDownItems.OfType<System.Windows.Forms.ToolStripMenuItem>().Count(i => i.Checked) == 1);
+            var savedPlayer = serializer.Deserialize<Preferences>(serializer.Serialize(prefs)).PreferredPlayer;
+            Require(index == 0 ? !savedPlayer.HasValue : savedPlayer == (index == 1 ? PlayerKind.Sonora : PlayerKind.Spotifast));
+        }
         var surfaceField = typeof(Hud).GetField("unlockSurface", access);
         var surface = (Window)surfaceField.GetValue(hud);
         Require(surface != null && surface.IsVisible && !surface.ShowInTaskbar);

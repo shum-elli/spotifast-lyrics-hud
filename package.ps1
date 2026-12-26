@@ -23,16 +23,16 @@ $notes = @"
 直接下载 EXE，放到可写目录运行，无需安装或解压。ZIP 为可选下载。
 Download the EXE and run it from a writable folder. No installation or extraction needed. The ZIP is optional.
 
-需要 Windows 10/11、Microsoft .NET Framework 4.8 或 4.8.1，以及同一账号下运行的 Spotifast。
-Requires Windows 10/11, Microsoft .NET Framework 4.8 or 4.8.1, and Spotifast running under the same Windows account.
+需要 Windows 10/11、Microsoft .NET Framework 4.8 或 4.8.1，以及同一账号下运行的 Sonora 或 Spotifast。
+Requires Windows 10/11, Microsoft .NET Framework 4.8 or 4.8.1, and Sonora or Spotifast running under the same Windows account.
 
 [运行库 / Runtime](https://dotnet.microsoft.com/download/dotnet-framework/net48)
 
 settings.json 保存在 EXE 旁，升级时请保留。许可文本已内置，可在托盘菜单“开源许可”中查看和复制。
 Keep settings.json beside the EXE when upgrading. Embedded license texts can be read and copied via the tray menu: 开源许可 (Open-source licenses).
 
-锁图标和歌词现在一起显示和隐藏。拖动或缩放结束后，浮窗会避开任务栏并记住位置。恢复置顶时不会抢走焦点。右键托盘图标选择“重置位置”可将浮窗移回主屏下方。悬停在托盘图标上可查看版本号。
-The lock icon now stays with the lyrics. Moving or resizing the overlay keeps it clear of the taskbar and saves its position. The overlay recovers its topmost state without taking focus. Choose 重置位置 (Reset position) in the tray menu to return it to the bottom centre of the primary screen. Hover over the tray icon to see the version.
+新增 Sonora 支持，已在 0.55.1 上验证歌词同步。默认自动跟随正在播放的客户端。右键托盘图标 → 播放器，可固定使用 Sonora 或 Spotifast。请在 Sonora 中开启歌词，浮窗会跟随当前选中的版本。
+Adds Sonora support with lyric sync verified on 0.55.1. The overlay follows the active player by default. Right-click the tray icon and choose 播放器 (Player) to select Sonora or Spotifast. Enable lyrics in Sonora to display its selected version.
 "@
 [IO.File]::WriteAllText((Join-Path $output 'RELEASE_NOTES.txt'), $notes)
 Write-Output ('Packaged ' + $standalone)

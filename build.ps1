@@ -28,6 +28,7 @@ if (Test-Path -LiteralPath $data) {
     $resources += '/resource:' + (Join-Path $data 'LICENSE.txt') + ',OpenCC.LICENSE'
 }
 $source = Join-Path $projectRoot 'src\Hud.cs'
+$players = Join-Path $projectRoot 'src\Players.cs'
 $icon = Join-Path $projectRoot 'assets\hud.ico'
 $resources += '/resource:' + $icon + ',HUD.Icon'
 $resources += '/resource:' + (Join-Path $projectRoot 'assets\settings.xaml') + ',HUD.SettingsTheme'
@@ -38,7 +39,7 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') {
 }
 $versionSource = Join-Path $output 'Version.cs'
 [IO.File]::WriteAllText($versionSource, ('[assembly: System.Reflection.AssemblyVersion("' + $version + '.0")]'))
-& $compiler /nologo /optimize+ /target:winexe /platform:anycpu ('/win32icon:' + $icon) ('/out:' + $program) @references @resources $source $versionSource
+& $compiler /nologo /optimize+ /target:winexe /platform:anycpu ('/win32icon:' + $icon) ('/out:' + $program) @references @resources $source $players $versionSource
 if ($LASTEXITCODE -ne 0) {
     throw 'C# compilation failed.'
 }
@@ -49,7 +50,8 @@ if ($Test) {
         throw 'This historical snapshot does not include the current regression checks.'
     }
     $checks = Join-Path $output 'HudChecks.exe'
-    & $compiler /nologo /target:exe /main:HudChecks ('/out:' + $checks) @references @resources $source $versionSource $checkSource
+    $sonoraChecks = Join-Path $projectRoot 'tests\SonoraChecks.cs'
+    & $compiler /nologo /target:exe /main:HudChecks ('/out:' + $checks) @references @resources $source $players $versionSource $checkSource $sonoraChecks
     if ($LASTEXITCODE -ne 0) {
         throw 'Regression-check compilation failed.'
     }
